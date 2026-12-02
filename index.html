@@ -196,6 +196,18 @@ tfoot td.putdown { font-weight: 500; background: var(--bg); border-radius: 6px; 
     <div class="tablewrap"><table id="plan"></table></div>
   </section>
 
+  <section class="plan">
+    <h2>1. Tops (make first)</h2>
+    <p class="hint">Put down these full pallets and clamp them into the tops before loading.</p>
+    <div class="tablewrap"><table id="tops-table"></table></div>
+  </section>
+
+  <section class="plan">
+    <h2>2. Bottoms</h2>
+    <p class="hint">Full pallets that go on the train as the bottom of each stack.</p>
+    <div class="tablewrap"><table id="bottoms-table"></table></div>
+  </section>
+
   <section class="plan" id="leftover" hidden>
     <h2>Left over for next load</h2>
     <div class="tablewrap"><table id="left-table"></table></div>
@@ -374,7 +386,7 @@ function renderResults() {
   const minNeeded = products.reduce((a, p) => a + limits(p).min, 0);
   const maxPossible = products.reduce((a, p) => a + limits(p).max, 0);
   let pallets = 0, boxes = 0, fullCount = 0, topCount = 0, topBoxes = 0, putDownCount = 0, extraBoxes = 0, ordered = 0;
-  const planRows = [], leftRows = [];
+  const planRows = [], leftRows = [], topRows = [], bottomRows = [];
   let stackNo = 1;
   const maxBox = Math.max(...products.map(p => p.bottom || 0), 1);
   // Plan lists products in loading (priority) order.
@@ -450,6 +462,9 @@ function renderResults() {
       planRows.push({ from: stackNo, to: stackNo + r.count - 1, name, ...r });
       stackNo += r.count;
     });
+    const topSizes = group(res.stacks.filter(s => s.top > 0).map(s => ({ bottom: 0, top: s.top })));
+    topRows.push({ name, sizes: topSizes.map(r => `${r.count} × ${r.top}`).join(", "), tops, topTotal, cut, extra });
+    bottomRows.push({ name, size: p.bottom, full, short: res.stacks.filter(s => s.bottom > 0 && s.bottom < p.bottom).map(s => s.bottom), boxes: full * p.bottom });
     planRows.push({ subtotal: true, name, from: start, to: stackNo - 1, stacks: a.s, pallets: bottoms + tops, putDown, extra, topTotal, qty: p.qty });
   });
 
@@ -497,6 +512,18 @@ function renderResults() {
       <tr><td colspan="11" class="putdown"><b>1. Make tops first:</b> put down <b class="num">${putDownCount}</b> full pallets + <b class="num">${fmt(extraBoxes)}</b> extra boxes and clamp them into the tops. <b>2. Then load bottoms:</b> <b class="num">${fullCount}</b> full pallets.</td></tr>
     </tfoot>`
     : `<tbody><tr><td>No stacks yet.</td></tr></tbody>`;
+
+  // Tops and bottoms sections
+  $("#tops-table").innerHTML = topRows.length ? `
+    <thead><tr><th>Product</th><th>Tops to make (count × boxes)</th><th class="n">Top pallets</th><th class="n">Boxes in tops</th><th class="n">Put down full pallets</th><th class="n">Extra boxes</th></tr></thead>
+    <tbody>${topRows.map(r => `<tr><td>${escapeHtml(r.name)}</td><td class="num" style="white-space:normal">${r.sizes || "—"}</td><td class="n">${r.tops}</td><td class="n">${fmt(r.topTotal)}</td><td class="n hl">${r.cut}</td><td class="n hl">${fmt(r.extra)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><td colspan="2">Total</td><td class="n">${topCount}</td><td class="n">${fmt(topBoxes)}</td><td class="n hl">${putDownCount}</td><td class="n hl">${fmt(extraBoxes)}</td></tr></tfoot>`
+    : `<tbody><tr><td>No tops yet.</td></tr></tbody>`;
+  $("#bottoms-table").innerHTML = bottomRows.length ? `
+    <thead><tr><th>Product</th><th class="n">Bottom pallet (boxes)</th><th class="n">Full bottom pallets</th><th class="n">Boxes</th></tr></thead>
+    <tbody>${bottomRows.map(r => `<tr><td>${escapeHtml(r.name)}${r.short.length ? ` <span class="chip check">+${r.short.length} short: ${r.short.join(", ")}</span>` : ""}</td><td class="n">${r.size}</td><td class="n hl">${r.full}</td><td class="n">${fmt(r.boxes)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><td colspan="2">Total</td><td class="n hl">${fullCount}</td><td class="n">${fmt(bottomRows.reduce((a, r) => a + r.boxes, 0))}</td></tr></tfoot>`
+    : `<tbody><tr><td>No bottoms yet.</td></tr></tbody>`;
 
   // Left over for the next load
   $("#leftover").hidden = !leftRows.length;
@@ -585,8 +612,17 @@ function buildPdf() {
   };
   doc.autoTable({ ...tableOpts, html: "#plan", startY: y });
 
+  [["1. Tops (make first)", "#tops-table"], ["2. Bottoms", "#bottoms-table"]].forEach(([title, sel]) => {
+    y = doc.lastAutoTable.finalY + 28;
+    if (y > 520) { doc.addPage(); y = 50; }
+    doc.setFont("helvetica", "bold"); doc.setFontSize(13);
+    doc.text(title, 40, y);
+    doc.autoTable({ ...tableOpts, html: sel, startY: y + 8 });
+  });
+
   if (!$("#leftover").hidden) {
     y = doc.lastAutoTable.finalY + 28;
+    if (y > 520) { doc.addPage(); y = 50; }
     doc.setFont("helvetica", "bold"); doc.setFontSize(13);
     doc.text("Left over for next load", 40, y);
     doc.autoTable({ ...tableOpts, html: "#left-table", startY: y + 8 });
