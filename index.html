@@ -237,7 +237,8 @@ function rememberPallet(p) {
 }
 
 const maxOf = p => Number(p.maxStack) > 0 ? Math.floor(Number(p.maxStack)) : settings.maxStack;
-const prioOf = p => Number(p.priority) > 0 ? Number(p.priority) : 999;
+// An empty priority box follows the product's place in the list (the grey number it shows).
+const prioOf = (p, i) => Number(p.priority) > 0 ? Number(p.priority) : i + 1;
 
 // Most boxes one stack can hold: within the max per stack, top no taller than the bottom, top in whole layers.
 function capOf(p) {
@@ -264,7 +265,7 @@ function allocate(list, total) {
     return { lim, manual, s: manual ? Math.floor(Number(p.stacks)) : 0 };
   });
   let left = total - out.reduce((a, o) => a + o.s, 0);
-  const order = list.map((p, i) => i).sort((a, b) => (prioOf(list[a]) - prioOf(list[b])) || a - b);
+  const order = list.map((p, i) => i).sort((a, b) => (prioOf(list[a], a) - prioOf(list[b], b)) || a - b);
   order.forEach(i => {
     const o = out[i];
     if (o.manual) return;
@@ -377,7 +378,7 @@ function renderResults() {
   let stackNo = 1;
   const maxBox = Math.max(...products.map(p => p.bottom || 0), 1);
   // Plan lists products in loading (priority) order.
-  const order = products.map((p, i) => i).sort((a, b) => (prioOf(products[a]) - prioOf(products[b])) || a - b);
+  const order = products.map((p, i) => i).sort((a, b) => (prioOf(products[a], a) - prioOf(products[b], b)) || a - b);
 
   order.forEach(i => {
     let p = products[i];
@@ -388,7 +389,7 @@ function renderResults() {
     ordered += p.qty;
     const left = p.qty - (a.load || 0);
     const leftFull = Math.floor(left / p.bottom), leftExtra = left - leftFull * p.bottom;
-    if (left > 0) leftRows.push({ name, left, leftFull, leftExtra, prio: prioOf(p) });
+    if (left > 0) leftRows.push({ name, left, leftFull, leftExtra, prio: prioOf(p, i) });
     const leftNote = left > 0
       ? `<div class="note bad">Doesn't fit. <b>${fmt(left)}</b> boxes left over for the next load (${leftFull} full pallets${leftExtra ? ` + ${leftExtra} boxes` : ""}).</div>`
       : "";
@@ -408,7 +409,8 @@ function renderResults() {
     const topTotal = p.qty - full * p.bottom;
     const cut = Math.floor(topTotal / p.bottom);
     const extra = topTotal - cut * p.bottom;
-    const putDown = full + cut;
+    // Put down only what's cut for tops; bottoms go on the train as full pallets afterwards.
+    const putDown = cut;
     pallets += tops + bottoms;
     boxes += p.qty;
     fullCount += full; topCount += tops; topBoxes += topTotal; putDownCount += putDown; extraBoxes += extra;
@@ -435,9 +437,9 @@ function renderResults() {
           </div>`).join("")}
       </div>
       <div class="tally">
-        <div><div class="label">Full pallets to put down</div><div class="v">${putDown}<small> = ${full} bottoms + ${cut} for tops</small></div></div>
-        <div><div class="label">Extra boxes</div><div class="v">${fmt(extra)}<small>${extra ? ` = ${Math.floor(extra / layer)} layers${extra % layer ? ` + ${extra % layer}` : ""}` : ""}</small></div></div>
-        <div><div class="label">Boxes in tops</div><div class="v">${fmt(topTotal)}<small> = ${cut} × ${p.bottom}${extra ? ` + ${extra}` : ""}</small></div></div>
+        <div><div class="label">Put down for tops (do first)</div><div class="v">${putDown}<small> full pallets${extra ? ` + ${extra} extra boxes` : ""}</small></div></div>
+        <div><div class="label">Extra boxes for tops</div><div class="v">${fmt(extra)}<small>${extra ? ` = ${Math.floor(extra / layer)} layers${extra % layer ? ` + ${extra % layer}` : ""}` : ""}</small></div></div>
+        <div><div class="label">Then load bottoms</div><div class="v">${full}<small> full pallets of ${p.bottom}</small></div></div>
         <div><div class="label">Pallets on train</div><div class="v">${bottoms + tops}<small> = ${bottoms} bottoms + ${tops} tops</small></div></div>
       </div>
       <div class="check">Check: ${rows.map(r => `${r.count} × ${r.bottom + r.top}`).join(" + ")} = <b class="num">${fmt(rows.reduce((a, r) => a + r.count * (r.bottom + r.top), 0))}</b> boxes</div>
@@ -465,8 +467,8 @@ function renderResults() {
 
   $("#summary").innerHTML = `
     <div><div class="label">Stacks used</div><div class="big">${used}<small> / ${total}</small></div></div>
-    <div><div class="label">Full pallets to put down</div><div class="big">${putDownCount}</div></div>
-    <div><div class="label">Extra boxes</div><div class="big">${fmt(extraBoxes)}</div></div>
+    <div><div class="label">Put down for tops</div><div class="big">${putDownCount}</div></div>
+    <div><div class="label">Extra boxes for tops</div><div class="big">${fmt(extraBoxes)}</div></div>
     <div><div class="label">Pallets on train</div><div class="big">${pallets}<small> (${topCount} tops)</small></div></div>
     <div><div class="label">Boxes loaded</div><div class="big">${fmt(boxes)}${ordered > boxes ? `<small> / ${fmt(ordered)}</small>` : ""}</div></div>
     <div><div class="label">Left over</div><div class="big">${fmt(ordered - boxes)}</div></div>
@@ -474,7 +476,7 @@ function renderResults() {
 
   // Plan table
   $("#plan").innerHTML = planRows.length ? `
-    <thead><tr><th>Stacks</th><th>Product</th><th class="n">Count</th><th class="n">Bottom</th><th class="n">Top</th><th class="n">Per stack</th><th class="n">Pallets on train</th><th class="n">Top boxes</th><th class="n">Full pallets to put down</th><th class="n">Extra boxes</th><th class="n">Boxes</th></tr></thead>
+    <thead><tr><th>Stacks</th><th>Product</th><th class="n">Count</th><th class="n">Bottom</th><th class="n">Top</th><th class="n">Per stack</th><th class="n">Pallets on train</th><th class="n">Top boxes</th><th class="n">Put down for tops</th><th class="n">Extra boxes for tops</th><th class="n">Boxes</th></tr></thead>
     <tbody>${planRows.map(r => r.subtotal ? `<tr class="sub">
       <td class="num">${r.from === r.to ? r.from : `${r.from}–${r.to}`}</td>
       <td>${escapeHtml(r.name)} total</td>
@@ -492,7 +494,7 @@ function renderResults() {
       <td class="n">${fmt(r.count * (r.bottom + r.top))}</td></tr>`).join("")}</tbody>
     <tfoot>
       <tr><td colspan="2">Total</td><td class="n">${used}</td><td class="n">${fullCount} full</td><td class="n">${topCount} tops</td><td></td><td class="n">${pallets}</td><td class="n">${fmt(topBoxes)}</td><td class="n hl">${putDownCount}</td><td class="n hl">${fmt(extraBoxes)}</td><td class="n">${fmt(boxes)}</td></tr>
-      <tr><td colspan="11" class="putdown">Put down <b class="num">${putDownCount}</b> full pallets + <b class="num">${fmt(extraBoxes)}</b> extra boxes</td></tr>
+      <tr><td colspan="11" class="putdown"><b>1. Make tops first:</b> put down <b class="num">${putDownCount}</b> full pallets + <b class="num">${fmt(extraBoxes)}</b> extra boxes and clamp them into the tops. <b>2. Then load bottoms:</b> <b class="num">${fullCount}</b> full pallets.</td></tr>
     </tfoot>`
     : `<tbody><tr><td>No stacks yet.</td></tr></tbody>`;
 
