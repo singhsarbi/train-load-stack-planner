@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>body{margin:0;font-size:14px}[hidden]{display:none!important}</style>
+</head>
+<body>
+<title>Train Load Stack Planner</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Public+Sans:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+/* Layout: settings strip, product cards (input left, result right), then a load summary and stack-by-stack plan. */
+:root {
+  --bg: #eef0f2;
+  --surface: #ffffff;
+  --fg: #1c2229;
+  --muted: #5b6672;
+  --line: #d3d8de;
+  --accent: #f2b705;      /* forklift yellow */
+  --accent-ink: #1c2229;
+  --steel: #2f4a63;
+  --ok: #1f7a4d;
+  --warn: #a35a00;
+  --bad: #b3261e;
+  --warn-bg: #fff3dc;
+  --bad-bg: #fde8e6;
+  --ok-bg: #e3f3ea;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --body: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14181d; --surface: #1d232a; --fg: #e6eaee; --muted: #9aa5b1; --line: #313a44;
+    --accent: #f5c02a; --accent-ink: #14181d; --steel: #8fb3d4;
+    --ok: #5cc28e; --warn: #f0a94a; --bad: #ff8a80;
+    --warn-bg: #3a2c12; --bad-bg: #3d1f1d; --ok-bg: #173226;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14181d; --surface: #1d232a; --fg: #e6eaee; --muted: #9aa5b1; --line: #313a44;
+  --accent: #f5c02a; --accent-ink: #14181d; --steel: #8fb3d4;
+  --ok: #5cc28e; --warn: #f0a94a; --bad: #ff8a80;
+  --warn-bg: #3a2c12; --bad-bg: #3d1f1d; --ok-bg: #173226;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.45;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 20px 48px;
+}
+.wrap { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+h1, h2 { font-family: var(--display); font-weight: 700; letter-spacing: 0.01em; margin: 0; text-wrap: balance; }
+h1 { font-size: 2.1rem; line-height: 1.05; }
+h2 { font-size: 1.35rem; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+
+header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: flex-end; justify-content: space-between; }
+header p { margin: 4px 0 0; color: var(--muted); max-width: 60ch; }
+.settings { display: flex; gap: 12px; flex-wrap: wrap; }
+.settings label { display: flex; flex-direction: column; gap: 4px; }
+.settings input { width: 92px; }
+
+input, select {
+  font: inherit; font-family: var(--mono); font-size: 1rem; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; width: 100%; min-width: 0;
+}
+input[type="text"] { font-family: var(--body); }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+button { font: inherit; cursor: pointer; border-radius: 6px; }
+.btn-add {
+  align-self: flex-start; background: var(--accent); color: var(--accent-ink); border: 0;
+  font-family: var(--display); font-weight: 700; font-size: 1.1rem; letter-spacing: 0.03em; padding: 10px 18px;
+}
+.btn-ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); padding: 6px 10px; font-size: 0.85rem; }
+.btn-ghost:hover { color: var(--fg); border-color: var(--muted); }
+
+/* Summary strip */
+.summary {
+  background: var(--steel); color: #fff; border-radius: 10px; padding: 16px 20px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px;
+}
+.tally { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.tally .v { font-family: var(--mono); font-weight: 700; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.tally .v small { font-size: 0.8rem; font-weight: 500; color: var(--muted); }
+:root[data-theme="dark"] .summary { color: var(--accent-ink); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .summary { color: var(--accent-ink); } }
+.summary .label { color: inherit; opacity: 0.8; }
+.summary .big { font-family: var(--mono); font-size: 1.9rem; font-weight: 700; line-height: 1.1; }
+.summary .big small { font-size: 0.95rem; font-weight: 500; opacity: 0.8; }
+.status { grid-column: 1 / -1; font-weight: 600; padding: 8px 12px; border-radius: 6px; font-size: 0.95rem; }
+.status.ok { background: var(--ok-bg); color: var(--ok); }
+.status.warn { background: var(--warn-bg); color: var(--warn); }
+.status.bad { background: var(--bad-bg); color: var(--bad); }
+
+/* Product cards */
+#products { display: flex; flex-direction: column; gap: 14px; }
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+}
+.card .in { padding: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; border-right: 1px solid var(--line); }
+.card .in .full { grid-column: 1 / -1; }
+.card .in label { display: flex; flex-direction: column; gap: 4px; }
+.card .in .row-end { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.hint { font-size: 0.78rem; color: var(--muted); }
+.card .out { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+.stackline { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.stackline .big { font-family: var(--mono); font-size: 2rem; font-weight: 700; line-height: 1; }
+.chip { font-size: 0.75rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+.chip.manual { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+.recipe { display: flex; flex-direction: column; gap: 8px; }
+.recipe-row {
+  display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center;
+  background: var(--bg); border-radius: 8px; padding: 10px 12px;
+}
+.recipe-row .count { font-family: var(--mono); font-weight: 700; font-size: 1.05rem; white-space: nowrap; }
+.recipe-row .what { min-width: 0; }
+.recipe-row .what b { font-family: var(--mono); }
+.recipe-row .sub { font-size: 0.8rem; color: var(--muted); }
+
+/* stack drawing: bottom pallet + top pallet */
+.pile { display: flex; flex-direction: column-reverse; width: 46px; gap: 2px; }
+.pile span { display: block; border-radius: 2px; }
+.pile .b { background: var(--steel); }
+.pile .t { background: var(--accent); }
+
+.notes { display: flex; flex-direction: column; gap: 6px; }
+.note { font-size: 0.85rem; padding: 6px 10px; border-radius: 6px; }
+.note.warn { background: var(--warn-bg); color: var(--warn); }
+.note.bad { background: var(--bad-bg); color: var(--bad); }
+.check { font-size: 0.82rem; color: var(--muted); }
+
+/* plan table */
+.plan-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.pdf-btn { font-size: 1rem; padding: 8px 14px; }
+.pdf-btn:disabled { opacity: 0.5; cursor: default; }
+#pdf-status:empty { display: none; }
+.plan { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
+td.n { font-family: var(--mono); text-align: right; }
+th.n { text-align: right; }
+tfoot td { font-weight: 700; border-bottom: 0; }
+.tag { font-size: 0.8rem; background: var(--accent); color: var(--accent-ink); padding: 1px 6px; border-radius: 4px; margin-left: 6px; letter-spacing: 0.02em; }
+.chip.check { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+tr.sub td { font-weight: 600; background: var(--bg); }
+td.hl { color: var(--steel); font-weight: 700; }
+th { white-space: normal; vertical-align: bottom; }
+tfoot td.putdown { font-weight: 500; background: var(--bg); border-radius: 6px; white-space: normal; }
+
+@media (max-width: 760px) {
+  .card { grid-template-columns: 1fr; }
+  .card .in { border-right: 0; border-bottom: 1px solid var(--line); }
+  .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .recipe-row, .stackline .big { transition: background-color .2s; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Train Load Stack Planner</h1>
+      <p>Enter each product's code (last 4 digits), order quantity and full pallet size. The planner splits the stacks in the load, then tells you the bottom pallet and the top (cut layers) for every stack.</p>
+    </div>
+    <div class="settings">
+      <label><span class="label">Stacks in load</span><input id="set-stacks" type="number" min="1" step="1" value="44" inputmode="numeric"></label>
+      <label><span class="label">Boxes per layer</span><input id="set-layer" type="number" min="1" step="1" value="9" inputmode="numeric"></label>
+      <label><span class="label">Max boxes per stack</span><input id="set-max" type="number" min="1" step="1" value="117" inputmode="numeric"></label>
+    </div>
+  </header>
+
+  <section class="summary" id="summary" aria-live="polite"></section>
+
+  <div id="products"></div>
+  <button class="btn-add" id="add" type="button">+ Add product</button>
+
+  <section class="plan">
+    <div class="plan-head">
+      <h2>Loading plan</h2>
+      <button type="button" class="btn-add pdf-btn" id="pdf">Download PDF</button>
+    </div>
+    <div class="hint" id="pdf-status" aria-live="polite"></div>
+    <div class="tablewrap"><table id="plan"></table></div>
+  </section>
+
+  <section class="plan" id="leftover" hidden>
+    <h2>Left over for next load</h2>
+    <div class="tablewrap"><table id="left-table"></table></div>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script>
+const EXAMPLE = [{ name: "5821", qty: 5940, bottom: 81, stacks: "" }];
+let products;
+try { products = JSON.parse(localStorage.getItem("tlsp-products")) || null; } catch (e) { products = null; }
+if (!Array.isArray(products) || !products.length) products = EXAMPLE.map(p => ({ ...p }));
+let settings = { stacks: 44, layer: 9, maxStack: 117 };
+try { settings = { ...settings, ...(JSON.parse(localStorage.getItem("tlsp-settings")) || {}) }; } catch (e) {}
+
+const $ = s => document.querySelector(s);
+const fmt = n => n.toLocaleString("en-US");
+const save = () => {
+  try {
+    localStorage.setItem("tlsp-products", JSON.stringify(products));
+    localStorage.setItem("tlsp-settings", JSON.stringify(settings));
+  } catch (e) {}
+};
+
+/* ---------- math ---------- */
+
+// Products are named by the last 4 digits of their item code.
+const labelOf = (p, i) => p.name || `Product ${i + 1}`;
+
+// Pallet size remembered per product (last 4 digits), so the next order fills it in.
+let palletMemory = {};
+try { palletMemory = JSON.parse(localStorage.getItem("tlsp-pallets")) || {}; } catch (e) {}
+function rememberPallet(p) {
+  const digits = String(p.name || "").replace(/\D/g, "");
+  if (digits.length < 4) return;
+  palletMemory[digits.slice(-4)] = p.bottom;
+  try { localStorage.setItem("tlsp-pallets", JSON.stringify(palletMemory)); } catch (e) {}
+}
+
+const maxOf = p => Number(p.maxStack) > 0 ? Math.floor(Number(p.maxStack)) : settings.maxStack;
+const prioOf = p => Number(p.priority) > 0 ? Number(p.priority) : 999;
+
+// Most boxes one stack can hold: within the max per stack, top no taller than the bottom, top in whole layers.
+function capOf(p) {
+  const m = Math.min(maxOf(p), 2 * p.bottom);
+  if (m <= p.bottom) return p.bottom;
+  return p.bottom + Math.floor((m - p.bottom) / settings.layer) * settings.layer;
+}
+
+// Fewest stacks: every stack at its cap. Most stacks: every stack needs a full bottom.
+function limits(p) {
+  if (p.qty <= 0 || p.bottom <= 0) return { min: 0, max: 0, cap: 0 };
+  const cap = capOf(p);
+  if (p.qty <= p.bottom) return { min: 1, max: 1, cap };
+  return { min: Math.ceil(p.qty / cap), max: Math.floor(p.qty / p.bottom), cap };
+}
+
+// Give each product its stack count. Hand-set counts are taken first. Then, in priority order,
+// each product gets enough stacks for its whole order, or whatever stacks are left.
+// Spare stacks then go one at a time to whichever loaded product has the tallest stacks.
+function allocate(list, total) {
+  const out = list.map(p => {
+    const lim = limits(p);
+    const manual = p.stacks !== "" && p.stacks != null && Number(p.stacks) > 0;
+    return { lim, manual, s: manual ? Math.floor(Number(p.stacks)) : 0 };
+  });
+  let left = total - out.reduce((a, o) => a + o.s, 0);
+  const order = list.map((p, i) => i).sort((a, b) => (prioOf(list[a]) - prioOf(list[b])) || a - b);
+  order.forEach(i => {
+    const o = out[i];
+    if (o.manual) return;
+    o.s = Math.max(0, Math.min(o.lim.min, left));
+    left -= o.s;
+  });
+  while (left > 0) {
+    let best = -1, bestLoad = -1;
+    out.forEach((o, i) => {
+      if (o.manual || o.s < o.lim.min || o.s >= o.lim.max) return;
+      const load = list[i].qty / o.s;
+      if (load > bestLoad) { bestLoad = load; best = i; }
+    });
+    if (best < 0) break;
+    out[best].s++; left--;
+  }
+  // What actually goes on this load; the rest waits for the next one.
+  out.forEach((o, i) => { o.load = Math.min(list[i].qty, o.s * o.lim.cap); });
+  return out;
+}
+
+// Build the stacks for one product: bottoms are full pallets, the rest is spread as even tops in whole layers.
+function build(p, S, layer) {
+  if (S <= 0 || p.qty <= 0) return null;
+  const fullBottoms = Math.min(S, Math.floor(p.qty / p.bottom));
+  const stacks = [];
+  for (let i = 0; i < S; i++) stacks.push({ bottom: i < fullBottoms ? p.bottom : 0, top: 0 });
+  let rest = p.qty - fullBottoms * p.bottom;
+
+  // Not enough for a full bottom on every stack: last stacks get partial bottoms.
+  if (fullBottoms < S) {
+    const empty = S - fullBottoms;
+    const layers = Math.floor(rest / layer);
+    const base = Math.floor(layers / empty), extra = layers % empty;
+    for (let i = 0; i < empty; i++) stacks[fullBottoms + i].bottom = (base + (i < extra ? 1 : 0)) * layer;
+    stacks[S - 1].bottom += rest - layers * layer;
+    rest = 0;
+  }
+
+  const layers = Math.floor(rest / layer);
+  const loose = rest - layers * layer;
+  const base = Math.floor(layers / S), extra = layers % S;
+  // Taller tops go on the last stacks so the list reads small → big.
+  for (let i = 0; i < S; i++) stacks[i].top = (base + (i >= S - extra ? 1 : 0)) * layer;
+  if (loose) stacks[0].top += loose;
+  return { stacks, loose, fullBottoms };
+}
+
+// Collapse identical stacks into rows: "37 stacks of 81 + 54".
+function group(stacks) {
+  const rows = [];
+  stacks.forEach(s => {
+    const last = rows[rows.length - 1];
+    if (last && last.bottom === s.bottom && last.top === s.top) last.count++;
+    else rows.push({ ...s, count: 1 });
+  });
+  return rows;
+}
+
+/* ---------- render ---------- */
+
+function pile(bottom, top, max) {
+  const h = v => Math.max(v ? 4 : 0, Math.round((v / max) * 26));
+  return `<div class="pile" aria-hidden="true"><span class="b" style="height:${h(bottom)}px"></span>${top ? `<span class="t" style="height:${h(top)}px"></span>` : ""}</div>`;
+}
+
+function renderInputs() {
+  const layer = settings.layer;
+  const sizes = [6, 7, 8, 9].map(n => n * layer);
+  $("#products").innerHTML = products.map((p, i) => {
+    const opts = sizes.includes(p.bottom) ? sizes : [...sizes, p.bottom].sort((a, b) => a - b);
+    return `
+    <article class="card" data-i="${i}">
+      <div class="in">
+        <label class="full"><span class="label">Product code (last 4 digits)</span>
+          <input type="text" id="name-${i}" data-k="name" value="${escapeHtml(p.name)}" placeholder="e.g. 5821" maxlength="4" inputmode="numeric" autocomplete="off"></label>
+        <label><span class="label">Order quantity (boxes)</span>
+          <input type="number" id="qty-${i}" data-k="qty" min="0" step="1" inputmode="numeric" value="${p.qty || ""}"></label>
+        <label><span class="label">Full pallet (bottom)</span>
+          <select id="bottom-${i}" data-k="bottom">${opts.map(v => `<option value="${v}" ${v === p.bottom ? "selected" : ""}>${v} (${v / layer} layers)</option>`).join("")}</select></label>
+        <label><span class="label">Priority (1 = first)</span>
+          <input type="number" id="priority-${i}" data-k="priority" min="1" step="1" inputmode="numeric" value="${p.priority || ""}" placeholder="${i + 1}"></label>
+        <label><span class="label">Max boxes per stack</span>
+          <input type="number" id="maxStack-${i}" data-k="maxStack" min="1" step="1" inputmode="numeric" value="${p.maxStack || ""}" placeholder="${settings.maxStack}"></label>
+        <label><span class="label">Stacks for this product</span>
+          <input type="number" id="stacks-${i}" data-k="stacks" min="0" step="1" inputmode="numeric" value="${p.stacks}" placeholder="Auto"></label>
+        <div class="hint" style="align-self:end">Leave stacks blank to split the load automatically.</div>
+        <div class="row-end">
+          <span class="hint" id="limits-${i}"></span>
+          ${products.length > 1 ? `<button type="button" class="btn-ghost" data-remove="${i}">Remove</button>` : ""}
+        </div>
+      </div>
+      <div class="out" id="out-${i}"></div>
+    </article>`;
+  }).join("");
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function renderResults() {
+  const total = settings.stacks, layer = settings.layer;
+  const alloc = allocate(products, total);
+  const used = alloc.reduce((a, o) => a + o.s, 0);
+  const minNeeded = products.reduce((a, p) => a + limits(p).min, 0);
+  const maxPossible = products.reduce((a, p) => a + limits(p).max, 0);
+  let pallets = 0, boxes = 0, fullCount = 0, topCount = 0, topBoxes = 0, putDownCount = 0, extraBoxes = 0, ordered = 0;
+  const planRows = [], leftRows = [];
+  let stackNo = 1;
+  const maxBox = Math.max(...products.map(p => p.bottom || 0), 1);
+  // Plan lists products in loading (priority) order.
+  const order = products.map((p, i) => i).sort((a, b) => (prioOf(products[a]) - prioOf(products[b])) || a - b);
+
+  order.forEach(i => {
+    let p = products[i];
+    const a = alloc[i];
+    const out = $(`#out-${i}`);
+    const name = labelOf(p, i);
+    $(`#limits-${i}`).textContent = p.qty > 0 ? `Whole order needs ${a.lim.min}–${a.lim.max} stacks (max ${a.lim.cap} per stack)` : "";
+    ordered += p.qty;
+    const left = p.qty - (a.load || 0);
+    const leftFull = Math.floor(left / p.bottom), leftExtra = left - leftFull * p.bottom;
+    if (left > 0) leftRows.push({ name, left, leftFull, leftExtra, prio: prioOf(p) });
+    const leftNote = left > 0
+      ? `<div class="note bad">Doesn't fit. <b>${fmt(left)}</b> boxes left over for the next load (${leftFull} full pallets${leftExtra ? ` + ${leftExtra} boxes` : ""}).</div>`
+      : "";
+    const res = build({ ...p, qty: a.load || 0 }, a.s, layer);
+    if (!res) {
+      out.innerHTML = p.qty > 0
+        ? `<div class="stackline"><span class="big">0</span><span>stacks</span></div><div class="notes">${leftNote}<div class="hint">No stacks left in this load. Give this product a higher priority to load it first.</div></div>`
+        : `<div class="hint">Enter an order quantity to see the stacks.</div>`;
+      return;
+    }
+    p = { ...p, qty: a.load };
+    const rows = group(res.stacks);
+    const tops = res.stacks.filter(s => s.top > 0).length;
+    const bottoms = res.stacks.filter(s => s.bottom > 0).length;
+    const full = res.stacks.filter(s => s.bottom === p.bottom).length;
+    // Tops are cut from full pallets: whole pallets for the tops, plus leftover boxes.
+    const topTotal = p.qty - full * p.bottom;
+    const cut = Math.floor(topTotal / p.bottom);
+    const extra = topTotal - cut * p.bottom;
+    const putDown = full + cut;
+    pallets += tops + bottoms;
+    boxes += p.qty;
+    fullCount += full; topCount += tops; topBoxes += topTotal; putDownCount += putDown; extraBoxes += extra;
+
+    const notes = [];
+    if (a.s > a.lim.max) notes.push(["bad", `Too many stacks. ${fmt(p.qty)} boxes only fill ${a.lim.max} full bottoms of ${p.bottom}, so some bottoms are short.`]);
+    if (maxOf(p) < p.bottom) notes.push(["warn", `Max per stack (${maxOf(p)}) is smaller than one full pallet (${p.bottom}). Stacks use the full pallet with no top.`]);
+    if (res.loose) notes.push(["warn", `${fmt(p.qty)} is not a multiple of ${layer}. ${res.loose} loose box${res.loose > 1 ? "es" : ""} added to the first top.`]);
+
+    out.innerHTML = `
+      <div class="stackline">
+        <span class="big">${a.s}</span><span>stack${a.s === 1 ? "" : "s"}</span>
+        <span class="chip ${a.manual ? "manual" : ""}">${a.manual ? "Set by you" : "Auto"}</span>
+        <span class="check">${bottoms + tops} pallets · ${fmt(Math.round(p.qty / a.s))} boxes per stack avg</span>
+      </div>
+      <div class="recipe">
+        ${rows.map(r => `
+          <div class="recipe-row">
+            ${pile(r.bottom, r.top, maxBox)}
+            <div class="what">
+              <div><span class="count">${r.count} ×</span> bottom <b>${r.bottom}</b> + top <b>${r.top || "none"}</b></div>
+              <div class="sub">${r.top ? `Top = ${r.top % layer ? `${Math.floor(r.top / layer)} layers + ${r.top % layer} boxes` : `${r.top / layer} cut layers`}` : "No top pallet"} · ${r.bottom + r.top} boxes per stack</div>
+            </div>
+          </div>`).join("")}
+      </div>
+      <div class="tally">
+        <div><div class="label">Full pallets to put down</div><div class="v">${putDown}<small> = ${full} bottoms + ${cut} for tops</small></div></div>
+        <div><div class="label">Extra boxes</div><div class="v">${fmt(extra)}<small>${extra ? ` = ${Math.floor(extra / layer)} layers${extra % layer ? ` + ${extra % layer}` : ""}` : ""}</small></div></div>
+        <div><div class="label">Boxes in tops</div><div class="v">${fmt(topTotal)}<small> = ${cut} × ${p.bottom}${extra ? ` + ${extra}` : ""}</small></div></div>
+        <div><div class="label">Pallets on train</div><div class="v">${bottoms + tops}<small> = ${bottoms} bottoms + ${tops} tops</small></div></div>
+      </div>
+      <div class="check">Check: ${rows.map(r => `${r.count} × ${r.bottom + r.top}`).join(" + ")} = <b class="num">${fmt(rows.reduce((a, r) => a + r.count * (r.bottom + r.top), 0))}</b> boxes</div>
+      ${notes.length || leftNote ? `<div class="notes">${leftNote}${notes.map(([k, t]) => `<div class="note ${k}">${t}</div>`).join("")}</div>` : ""}`;
+
+    const start = stackNo;
+    rows.forEach(r => {
+      planRows.push({ from: stackNo, to: stackNo + r.count - 1, name, ...r });
+      stackNo += r.count;
+    });
+    planRows.push({ subtotal: true, name, from: start, to: stackNo - 1, stacks: a.s, pallets: bottoms + tops, putDown, extra, topTotal, qty: p.qty });
+  });
+
+  // Summary
+  let status;
+  if (!boxes) status = ["warn", "Enter an order quantity to plan the load."];
+  else if (used > total) status = ["bad", `Over by ${used - total} stack${used - total > 1 ? "s" : ""}. Lower the stacks you set by hand.`];
+  else if (used < total && maxPossible <= used) status = ["warn", `${total - used} stack${total - used > 1 ? "s" : ""} left empty. There isn't enough product to put a full bottom on every stack.`];
+  else if (used < total) status = ["warn", `${total - used} stack${total - used > 1 ? "s" : ""} not assigned. Clear a hand-set count to let the planner fill them.`];
+  else status = ["ok", `Load is full: all ${total} stacks assigned.`];
+  if (leftRows.length && used <= total) {
+    const leftTotal = leftRows.reduce((a, r) => a + r.left, 0);
+    status = ["bad", `Orders don't all fit (they need ${minNeeded} stacks, the load has ${total}). Loaded by priority. ${fmt(leftTotal)} boxes left over for the next load.`];
+  }
+
+  $("#summary").innerHTML = `
+    <div><div class="label">Stacks used</div><div class="big">${used}<small> / ${total}</small></div></div>
+    <div><div class="label">Full pallets to put down</div><div class="big">${putDownCount}</div></div>
+    <div><div class="label">Extra boxes</div><div class="big">${fmt(extraBoxes)}</div></div>
+    <div><div class="label">Pallets on train</div><div class="big">${pallets}<small> (${topCount} tops)</small></div></div>
+    <div><div class="label">Boxes loaded</div><div class="big">${fmt(boxes)}${ordered > boxes ? `<small> / ${fmt(ordered)}</small>` : ""}</div></div>
+    <div><div class="label">Left over</div><div class="big">${fmt(ordered - boxes)}</div></div>
+    <div class="status ${status[0]}">${status[1]}</div>`;
+
+  // Plan table
+  $("#plan").innerHTML = planRows.length ? `
+    <thead><tr><th>Stacks</th><th>Product</th><th class="n">Count</th><th class="n">Bottom</th><th class="n">Top</th><th class="n">Per stack</th><th class="n">Pallets on train</th><th class="n">Top boxes</th><th class="n">Full pallets to put down</th><th class="n">Extra boxes</th><th class="n">Boxes</th></tr></thead>
+    <tbody>${planRows.map(r => r.subtotal ? `<tr class="sub">
+      <td class="num">${r.from === r.to ? r.from : `${r.from}–${r.to}`}</td>
+      <td>${escapeHtml(r.name)} total</td>
+      <td class="n">${r.stacks}</td><td></td><td></td><td></td>
+      <td class="n">${r.pallets}</td><td class="n">${fmt(r.topTotal)}</td>
+      <td class="n hl">${r.putDown}</td><td class="n hl">${fmt(r.extra)}</td>
+      <td class="n">${fmt(r.qty)}</td></tr>` : `<tr>
+      <td class="num">${r.from === r.to ? r.from : `${r.from}–${r.to}`}</td>
+      <td>${escapeHtml(r.name)}</td>
+      <td class="n">${r.count}</td><td class="n">${r.bottom}</td><td class="n">${r.top || "—"}</td>
+      <td class="n">${r.bottom + r.top}</td>
+      <td class="n">${r.count * ((r.bottom ? 1 : 0) + (r.top ? 1 : 0))}</td>
+      <td class="n">${r.top ? fmt(r.count * r.top) : "—"}</td>
+      <td></td><td></td>
+      <td class="n">${fmt(r.count * (r.bottom + r.top))}</td></tr>`).join("")}</tbody>
+    <tfoot>
+      <tr><td colspan="2">Total</td><td class="n">${used}</td><td class="n">${fullCount} full</td><td class="n">${topCount} tops</td><td></td><td class="n">${pallets}</td><td class="n">${fmt(topBoxes)}</td><td class="n hl">${putDownCount}</td><td class="n hl">${fmt(extraBoxes)}</td><td class="n">${fmt(boxes)}</td></tr>
+      <tr><td colspan="11" class="putdown">Put down <b class="num">${putDownCount}</b> full pallets + <b class="num">${fmt(extraBoxes)}</b> extra boxes</td></tr>
+    </tfoot>`
+    : `<tbody><tr><td>No stacks yet.</td></tr></tbody>`;
+
+  // Left over for the next load
+  $("#leftover").hidden = !leftRows.length;
+  $("#left-table").innerHTML = leftRows.length ? `
+    <thead><tr><th>Priority</th><th>Product</th><th class="n">Boxes left over</th><th class="n">Full pallets</th><th class="n">Extra boxes</th></tr></thead>
+    <tbody>${leftRows.map(r => `<tr><td class="num">${r.prio === 999 ? "—" : r.prio}</td><td>${escapeHtml(r.name)}</td><td class="n">${fmt(r.left)}</td><td class="n hl">${r.leftFull}</td><td class="n hl">${fmt(r.leftExtra)}</td></tr>`).join("")}</tbody>
+    <tfoot><tr><td colspan="2">Total</td><td class="n">${fmt(leftRows.reduce((a, r) => a + r.left, 0))}</td><td class="n">${leftRows.reduce((a, r) => a + r.leftFull, 0)}</td><td class="n">${fmt(leftRows.reduce((a, r) => a + r.leftExtra, 0))}</td></tr></tfoot>` : "";
+}
+
+/* ---------- events ---------- */
+
+$("#products").addEventListener("input", e => {
+  const el = e.target, card = el.closest(".card");
+  if (!card || !el.dataset.k) return;
+  const p = products[+card.dataset.i], k = el.dataset.k;
+  if (k === "name") {
+    p.name = el.value.trim();
+    // Fill in the pallet size used last time for this code.
+    const known = palletMemory[p.name];
+    if (/^\d{4}$/.test(p.name) && known && known !== p.bottom) {
+      p.bottom = known;
+      const sel = card.querySelector('[data-k="bottom"]');
+      if ([...sel.options].some(o => +o.value === known)) sel.value = known;
+    }
+  }
+  else if (k === "stacks" || k === "priority" || k === "maxStack") p[k] = el.value;
+  else p[k] = Math.max(0, Math.floor(Number(el.value) || 0));
+  if (k === "bottom") rememberPallet(p);
+  save(); renderResults();
+});
+$("#products").addEventListener("click", e => {
+  const b = e.target.closest("[data-remove]");
+  if (!b) return;
+  products.splice(+b.dataset.remove, 1);
+  save(); renderInputs(); renderResults();
+});
+$("#add").addEventListener("click", () => {
+  products.push({ name: "", qty: 0, bottom: 9 * settings.layer, stacks: "", priority: products.length + 1, maxStack: "" });
+  save(); renderInputs(); renderResults();
+  $(`#name-${products.length - 1}`).focus();
+});
+$("#set-stacks").addEventListener("input", e => { settings.stacks = Math.max(1, Math.floor(+e.target.value || 1)); save(); renderResults(); });
+$("#set-layer").addEventListener("input", e => {
+  const v = Math.max(1, Math.floor(+e.target.value || 1));
+  if (v === settings.layer) return;
+  products.forEach(p => { p.bottom = Math.round(p.bottom / settings.layer) * v; });
+  settings.layer = v; save(); renderInputs(); renderResults();
+});
+
+$("#set-max").addEventListener("input", e => {
+  settings.maxStack = Math.max(1, Math.floor(+e.target.value || 1));
+  products.forEach((p, i) => { const el = $(`#maxStack-${i}`); if (el) el.placeholder = settings.maxStack; });
+  save(); renderResults();
+});
+
+/* ---------- PDF of the loading plan ---------- */
+
+function buildPdf() {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "letter" });
+  const date = new Date().toLocaleDateString("en-CA");
+  const steel = [47, 74, 99];
+  doc.setFont("helvetica", "bold"); doc.setFontSize(18);
+  doc.text("Train Load Plan", 40, 44);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10);
+  doc.text(`${date}  ·  ${settings.stacks} stacks in load  ·  ${settings.layer} boxes per layer  ·  max ${settings.maxStack} boxes per stack`, 40, 62);
+
+  // Summary figures from the bar at the top of the page
+  const tiles = [...document.querySelectorAll("#summary > div:not(.status)")].map(d => [
+    d.querySelector(".label").textContent, d.querySelector(".big").textContent.replace(/\s+/g, " ").trim(),
+  ]);
+  doc.autoTable({
+    startY: 74, theme: "plain", margin: { left: 40, right: 40 },
+    head: [tiles.map(t => t[0])], body: [tiles.map(t => t[1])],
+    headStyles: { fontSize: 8, textColor: [91, 102, 114] }, bodyStyles: { fontSize: 13, fontStyle: "bold" },
+  });
+  const status = document.querySelector("#summary .status");
+  let y = doc.lastAutoTable.finalY + 14;
+  if (status) { doc.setFontSize(10); doc.text(doc.splitTextToSize(status.textContent, 700), 40, y); y += 20; }
+
+  const tableOpts = {
+    margin: { left: 40, right: 40 }, styles: { fontSize: 9, cellPadding: 4 },
+    headStyles: { fillColor: steel, textColor: 255, fontSize: 8 },
+    footStyles: { fillColor: [238, 240, 242], textColor: 20, fontStyle: "bold" },
+    didParseCell: d => { if (d.section === "body" && d.row.raw && d.row.raw.classList && d.row.raw.classList.contains("sub")) { d.cell.styles.fontStyle = "bold"; d.cell.styles.fillColor = [238, 240, 242]; } },
+  };
+  doc.autoTable({ ...tableOpts, html: "#plan", startY: y });
+
+  if (!$("#leftover").hidden) {
+    y = doc.lastAutoTable.finalY + 28;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(13);
+    doc.text("Left over for next load", 40, y);
+    doc.autoTable({ ...tableOpts, html: "#left-table", startY: y + 8 });
+  }
+  return { doc, filename: `load-plan-${date}.pdf` };
+}
+
+let downloads = null;
+(async () => { downloads = window.claude ? await window.claude.use("downloads") : null; })();
+
+$("#pdf").addEventListener("click", async () => {
+  const btn = $("#pdf"), status = $("#pdf-status");
+  status.textContent = "";
+  if (!window.jspdf) { status.textContent = "The PDF tool didn't load. Check your connection and reload the page."; return; }
+  btn.disabled = true;
+  try {
+    const { doc, filename } = buildPdf();
+    if (downloads) {
+      await downloads.save({ filename, data: doc.output("blob") });
+      status.textContent = `Saved ${filename}.`;
+    } else {
+      doc.save(filename);
+    }
+  } catch (e) {
+    if (e && e.code === "declined") status.textContent = "Download cancelled.";
+    else status.textContent = "Couldn't save the PDF here. Try opening the page in a desktop browser.";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#set-stacks").value = settings.stacks;
+$("#set-layer").value = settings.layer;
+$("#set-max").value = settings.maxStack;
+renderInputs();
+renderResults();
+</script>
+
+</body>
+</html>
